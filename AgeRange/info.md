@@ -1,5 +1,5 @@
 # Uso
-1. Spostarsi nella cartella `\Plonky\AgeRange`
+1. Spostarsi nella cartella `\Use-cases-Plonky3\AgeRange`
 2. Eseguire il comando `cargo build --release` (basta una volta)
 3. Eseguire il comando `cargo run --release`
 

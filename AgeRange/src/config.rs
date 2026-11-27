@@ -82,7 +82,7 @@ type P2Cols<T> = p3_poseidon2_air::Poseidon2Cols<
 
 
 /// Tutti (prover, verifier) devono usare le stesse costanti di BabyBear per assicurare che il confronto
-///  tra l'hash calcolato nel RageAir e quello dall'emittente corrispondano (in caso di età accettabile).
+///  tra l'hash calcolato nel RangeAir e quello dall'emittente corrispondano (in caso di età accettabile).
 fn poseidon2_round_constants()
 -> RoundConstants<BabyBear, P2_WIDTH, P2_HALF_FULL_ROUNDS, P2_PARTIAL_ROUNDS> {
     let external = ExternalLayerConstants::new(
@@ -213,12 +213,12 @@ impl<AB: AirBuilder<F = BabyBear>> Air<AB> for RangeAir {
         // rappresentazione binaria di d_high
         let high_bits = &row[p + 3 + k..p + 3 + 2 * k];
 
-        // Regola 3: booleanità (per le rappresentazioni in bit).
+        // Regola 4: booleanità (per le rappresentazioni in bit).
         for &b in low_bits.iter().chain(high_bits) {
             builder.assert_bool(b);
         }
 
-        // Regola 4: d_low (d_high) = low_bits (high_bits) in decimale
+        // Regola 5: d_low (d_high) = low_bits (high_bits) in decimale
         let mut low_sum = AB::Expr::ZERO;
         let mut high_sum = AB::Expr::ZERO;
         for i in 0..k {
@@ -229,9 +229,9 @@ impl<AB: AirBuilder<F = BabyBear>> Air<AB> for RangeAir {
         builder.assert_eq(d_low, low_sum);
         builder.assert_eq(d_high, high_sum);
 
-         // Regola 5: d_low = n - lower
+         // Regola 6: d_low = n - lower
         builder.assert_eq(age, d_low.into() + AB::Expr::from_u64(self.lower));
-        // Regola 4: d_high = upper - n
+        // Regola 7: d_high = upper - n
         builder.assert_eq(age.into() + d_high.into(), AB::Expr::from_u64(self.upper));
     }
 }
