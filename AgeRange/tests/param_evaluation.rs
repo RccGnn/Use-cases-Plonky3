@@ -116,12 +116,12 @@ fn min_trace_rows(num_queries: usize) -> usize {
 
 /// Una esecuzione completa. Restituisce `Err` se prove o verify falliscono. Simile a main.rs.
 fn run_once(p: Params, trace_rows: usize) -> Result<Measure, String> {
-    let birth_year = *CURRENT_YEAR - HONEST_AGE;
-    let commitment = compute_commitment(birth_year, *SALT);
+    let birth_date = *CURRENT_DATE - HONEST_AGE * DATE_SCALE;
+    let commitment = compute_commitment(birth_date, *SALT);
     let air = RangeAir::new(LOWER, UPPER, commitment);
     let config = make_config_with(p.log_blowup, p.num_queries, p.pow_bits);
-    let trace = generate_trace_with_rows(&air, birth_year, *SALT, trace_rows);
-    let public_values: Vec<Val> = vec![Val::from_u64(*CURRENT_YEAR)];
+    let trace = generate_trace_with_rows(&air, birth_date, *SALT, trace_rows);
+    let public_values: Vec<Val> = vec![Val::from_u64(*CURRENT_DATE)];
 
     let t0 = Instant::now();
     let proof = prove(&config, &air, trace, &public_values).map_err(|e| format!("prove: {e:?}"))?;
