@@ -123,9 +123,9 @@ impl DateOfBirth {
         Ok(Self { day, month, year })
     }
  
-    /// Anno di nascita: l'unico componente che entra nel circuito ZK.
-    pub fn year(&self) -> u64 {
-        self.year
+    /// Data di nascita codificata come AAAAMMGG (anno*10000 + mese*100 + giorno): il valore che entra nel circuito ZK.
+    pub fn encoded(&self) -> u64 {
+        self.year * 10000 + self.month * 100 + self.day
     }
 }
  

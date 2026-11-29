@@ -22,14 +22,16 @@ use tracing_subscriber::{EnvFilter, Registry, layer::SubscriberExt, util::Subscr
 // 3. PROVA EFFETTIVA: richiedi il witness (segreto), genera la prova e verificala   
 // ----------------------------------------------------------------------------------
 /// Chiede la data di nascita completa (giorno, mese, anno), già validata da `DateOfBirth`,
-/// e restituisce l'anno di nascita: l'unico componente che entra nel circuito.
+/// e restituisce la data di nascita codificata AAAAMMGG: il valore che entra nel circuito.
 /// Se l'età risultante è fuori da [LOWER, UPPER] non esiste una prova valida: si richiede la data.
 fn read_secret() -> u64 {
     let current_year = *CURRENT_YEAR;
-    let min_birth_year = current_year - UPPER;
-    let max_birth_year = current_year - LOWER;
+    let current_date = *CURRENT_DATE;
+    // età <= UPPER <=> data di nascita > min_birth_date (estremo escluso); età >= LOWER <=> data <= max_birth_date
+    let min_birth_date = current_date - (UPPER + 1) * DATE_SCALE;
+    let max_birth_date = current_date - LOWER * DATE_SCALE;
     println!(
-        "Per ottenere una prova l'età deve essere tra {LOWER} e {UPPER} (anno di nascita tra {min_birth_year} e {max_birth_year})."
+        "Per ottenere una prova l'età deve essere tra {LOWER} e {UPPER} (data di nascita AAAAMMGG dopo {min_birth_date} e fino a {max_birth_date})."
     );
 
     let mut input = io::stdin().lock();
@@ -39,14 +41,14 @@ fn read_secret() -> u64 {
             eprintln!("Lettura della data di nascita fallita: {error}");
             std::process::exit(1);
         });
-        let birth_year = date_of_birth.year();
+        let birth_date = date_of_birth.encoded();
 
-        if (min_birth_year..=max_birth_year).contains(&birth_year) {
+        if (min_birth_date + 1..=max_birth_date).contains(&birth_date) {
             println!("Data di nascita acquisita: {date_of_birth}.");
-            return birth_year;
+            return birth_date;
         }
-        let age = current_year.saturating_sub(birth_year);
-        println!("anno {birth_year} -> età {age}, fuori da [{LOWER}, {UPPER}]: non esiste una prova valida, riprova.");
+        let age = current_date.saturating_sub(birth_date) / DATE_SCALE;
+        println!("data {date_of_birth} -> età {age}, fuori da [{LOWER}, {UPPER}]: non esiste una prova valida, riprova.");
     }
 }
 
@@ -57,20 +59,20 @@ fn main() {
         .with(ForestLayer::default())
         .init();
 
-    let birth_year = read_secret();
+    let birth_date = read_secret();
 
     // Istanziazionde del commitment dell'emittente
     let salt: u64 = StdRng::try_from_rng(&mut SysRng).expect("Errore generazione salt!").random();
-    let commitment = compute_commitment(birth_year, salt);
-    println!("(emittente) commitment pubblico Poseidon2(birth_year, salt) calcolato.");
+    let commitment = compute_commitment(birth_date, salt);
+    println!("(emittente) commitment pubblico Poseidon2(birth_date, salt) calcolato.");
 
-    println!("Prover: conosco un anno di nascita per cui {LOWER} <= età <= {UPPER} (anno e salt restano segreti).");
+    println!("Prover: conosco una data di nascita per cui {LOWER} <= età <= {UPPER} (data e salt restano segreti).");
 
     let air = RangeAir::new(LOWER, UPPER, commitment);
     let config = make_config();
-    let trace = generate_trace(&air, birth_year, salt);
-    // *** L'unico valore pubblico: l'anno corrente, noto a chiunque verifichi. ***
-    let public_values: Vec<Val> = vec![Val::from_u64(*CURRENT_YEAR)];
+    let trace = generate_trace(&air, birth_date, salt);
+    // *** L'unico valore pubblico: la data corrente (AAAAMMGG), nota a chiunque verifichi. ***
+    let public_values: Vec<Val> = vec![Val::from_u64(*CURRENT_DATE)];
 
     // PROVER: table -> commit (Merkle) -> random challenges -> FRI -> proof
     let t0 = Instant::now();
@@ -81,12 +83,12 @@ fn main() {
     println!("Proof size: {} bytes", bytes.len());
 
     // VERIFIER: accede solo a config, AIR, proof, e ai valori pubblici
-    // (commitment incluso nell'AIR, CURRENT_YEAR in public_values).
+    // (commitment incluso nell'AIR, CURRENT_DATE in public_values).
     let t1 = Instant::now();
-    let i = *CURRENT_YEAR;
+    let i = *CURRENT_DATE;
     match verify(&config, &air, &proof, &public_values) {
         Ok(()) => println!(
-            "Verifier: PROVA VALIDA in {:?}. {LOWER} <= età <= {UPPER} confermato (anno corrente = {i}).",
+            "Verifier: PROVA VALIDA in {:?}. {LOWER} <= età <= {UPPER} confermato (data corrente = {i}).",
             t1.elapsed()
         ),
         Err(e) => println!("Verifier: PROOF INVALID ({e:?})"),

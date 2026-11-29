@@ -5,6 +5,12 @@
 //! (lower <= n, n <= upper) e poi si verifica:  
 //!     n - lower >= 0   <=>  (n - lower) entra in k bits
 //!     upper - n >= 0   <=>  (upper - n) entra in k bits
+//!
+//! La data di nascita è codificata come un unico intero AAAAMMGG (anno*10000 + mese*100 + giorno),
+//! che conserva l'ordine cronologico: età = floor((data corrente - data di nascita) / 10000).
+//! I Finite Fields non hanno nemmeno la divisione intera, quindi si verifica:
+//!     data corrente - data di nascita = età * 10000 + r,   con 0 <= r <= 9999
+//! (r >= 0 <=> r entra in R_BITS bits;  9999 - r >= 0 <=> (9999 - r) entra in R_BITS bits)
 
 use core::borrow::Borrow;
 
@@ -42,10 +48,24 @@ use std::sync::LazyLock;
 pub const LOWER: u64 = 18;
 pub const UPPER: u64 = 30;
 
+/// Fattore di codifica AAAAMMGG: le ultime 4 cifre (MMGG) stanno sotto l'anno.
+/// età = (data corrente - data di nascita) / DATE_SCALE (divisione intera).
+pub const DATE_SCALE: u64 = 10000;
+/// Bit per rappresentare r e DATE_SCALE - 1 - r (entrambi in [0, 9999]): 2^14 = 16384 > 9999
+/// (con 13 bit non basterebbe: 2^13 = 8192).
+const R_BITS: usize = 14;
+
 /// Anno "corrente" usato per derivare l'età dall'input dell'utente.
 /// E' un valore pubblico. 
 // todo!(calcolare da data corrente al momento).
 pub static CURRENT_YEAR: LazyLock<u64> = LazyLock::new(|| Utc::now().year() as u64);
+
+/// Data "corrente" codificata come AAAAMMGG (anno*10000 + mese*100 + giorno), in UTC.
+/// E' un valore pubblico: è quello che il verifier fornisce come public value.
+pub static CURRENT_DATE: LazyLock<u64> = LazyLock::new(|| {
+    let oggi = Utc::now();
+    oggi.year() as u64 * DATE_SCALE + oggi.month() as u64 * 100 + oggi.day() as u64
+});
 
 /// E' necessario che le righe della tabella di AIR siano una potenza di 2.
 const TRACE_ROWS: usize = 32;
@@ -94,9 +114,9 @@ fn poseidon2_round_constants()
 }
 
 /// Calcola dell commitment dell'emittente (Poseidon2(data_nascita, salt)).
-pub fn compute_commitment(birth_year: u64, salt: u64) -> [u64; COMM] {
+pub fn compute_commitment(birth_date: u64, salt: u64) -> [u64; COMM] {
     let mut state = [BabyBear::ZERO; P2_WIDTH];
-    state[0] = BabyBear::from_u64(birth_year);
+    state[0] = BabyBear::from_u64(birth_date);
     state[1] = BabyBear::from_u64(salt);
     let trace = generate_trace_rows::<
         BabyBear,
@@ -128,14 +148,15 @@ pub struct RangeAir {
 }
 
 // BaseAir: definisce la forma della tabella. La riga contiene PRIMA le
-// colonne di Poseidon2 (che "possiedono" le celle birth_year/salt come
-// inputs[0..2]), POI l'età derivata, POI le colonne del range-check.
+// colonne di Poseidon2 (che "possiedono" le celle birth_date/salt come
+// inputs[0..2]), POI l'età derivata, POI le colonne del range-check,
+// POI quelle del resto r della divisione per DATE_SCALE.
 impl<F> BaseAir<F> for RangeAir {
     fn width(&self) -> usize {
         RangeAir::width(self)
     }
 
-    // Si dichiara 1 valore pubblico: current_year.
+    // Si dichiara 1 valore pubblico: current_date.
     fn num_public_values(&self) -> usize {
         1
     }
@@ -167,9 +188,9 @@ impl RangeAir {
     }
 
     /// Layout delle righe:
-    /// [ colonne di Poseidon2 | n (età derivata) | n - lower | upper - n | bit0..bit(k-1) | bit(k)..bit(2k-1) ]
+    /// [ colonne di Poseidon2 | n (età derivata) | n - lower | upper - n | bit0..bit(k-1) | bit(k)..bit(2k-1) | r | DATE_SCALE - 1 - r | bit0..bit(R_BITS-1) | bit(R_BITS)..bit(2*R_BITS-1) ]
     fn width(&self) -> usize {
-        self.poseidon_width() + 1 + 2 + 2 * self.num_bits
+        self.poseidon_width() + 1 + 2 + 2 * self.num_bits + 2 + 2 * R_BITS
     }
 }
 
@@ -195,13 +216,20 @@ impl<AB: AirBuilder<F = BabyBear>> Air<AB> for RangeAir {
             builder.assert_eq(output[i], AB::Expr::from_u64(self.commitment[i]));
         }
 
-        // birth_year è inputs[0] di Poseidon2.
-        let birth_year = cols.inputs[0];
+        // birth_date è inputs[0] di Poseidon2.
+        let birth_date = cols.inputs[0];
 
-        // Regola 3: l'età si deriva da un valore PUBBLICO fornito al momento della verifica.
-        let current_year = builder.public_values()[0];
+        // Regola 3: l'età si deriva da un valore PUBBLICO (la data corrente AAAAMMGG) fornito al momento della verifica.
+        // Senza divisione intera: current_date - birth_date = age * DATE_SCALE + r  (r = resto).
+        let current_date = builder.public_values()[0];
         let age = row[p];
-        builder.assert_eq(age, current_year.into() - birth_year.into());
+        // r e DATE_SCALE - 1 - r si trovano dopo le colonne del range-check dell'età.
+        let r = row[p + 3 + 2 * self.num_bits];
+        let r_comp = row[p + 4 + 2 * self.num_bits];
+        builder.assert_eq(
+            current_date.into() - birth_date.into(),
+            age.into() * AB::Expr::from_u64(DATE_SCALE) + r.into(),
+        );
 
         let k = self.num_bits;
         // d_low = n - lower_bound
@@ -212,6 +240,10 @@ impl<AB: AirBuilder<F = BabyBear>> Air<AB> for RangeAir {
         let low_bits = &row[p + 3..p + 3 + k];
         // rappresentazione binaria di d_high
         let high_bits = &row[p + 3 + k..p + 3 + 2 * k];
+        // rappresentazione binaria di r
+        let r_bits = &row[p + 5 + 2 * k..p + 5 + 2 * k + R_BITS];
+        // rappresentazione binaria di r_comp = DATE_SCALE - 1 - r
+        let rc_bits = &row[p + 5 + 2 * k + R_BITS..p + 5 + 2 * k + 2 * R_BITS];
 
         // Regola 4: booleanità (per le rappresentazioni in bit).
         for &b in low_bits.iter().chain(high_bits) {
@@ -233,13 +265,32 @@ impl<AB: AirBuilder<F = BabyBear>> Air<AB> for RangeAir {
         builder.assert_eq(age, d_low.into() + AB::Expr::from_u64(self.lower));
         // Regola 7: d_high = upper - n
         builder.assert_eq(age.into() + d_high.into(), AB::Expr::from_u64(self.upper));
+
+        // Regola 8: booleanità (per le rappresentazioni in bit di r e r_comp).
+        for &b in r_bits.iter().chain(rc_bits) {
+            builder.assert_bool(b);
+        }
+
+        // Regola 9: r (r_comp) = r_bits (rc_bits) in decimale
+        let mut r_sum = AB::Expr::ZERO;
+        let mut rc_sum = AB::Expr::ZERO;
+        for i in 0..R_BITS {
+            let weight = AB::Expr::from_u64(1u64 << i);
+            r_sum += r_bits[i].into() * weight.clone();
+            rc_sum += rc_bits[i].into() * weight;
+        }
+        builder.assert_eq(r, r_sum);
+        builder.assert_eq(r_comp, rc_sum);
+
+        // Regola 10: r + r_comp = DATE_SCALE - 1, quindi 0 <= r <= DATE_SCALE - 1 (il resto è unico)
+        builder.assert_eq(r.into() + r_comp.into(), AB::Expr::from_u64(DATE_SCALE - 1));
     }
 }
 
 /// Costruzione della tabella del prover: ogni riga combina la traccia di Poseidon2 (generata
 /// con l'età derivata e le colonne del range-check.
-pub fn generate_trace(air: &RangeAir, birth_year: u64, salt: u64) -> RowMajorMatrix<BabyBear> {
-    generate_trace_with_rows(air, birth_year, salt, TRACE_ROWS)
+pub fn generate_trace(air: &RangeAir, birth_date: u64, salt: u64) -> RowMajorMatrix<BabyBear> {
+    generate_trace_with_rows(air, birth_date, salt, TRACE_ROWS)
 }
 
 /// Come `generate_trace`, ma con numero di righe scelto dal chiamante (potenza di 2).
@@ -247,18 +298,19 @@ pub fn generate_trace(air: &RangeAir, birth_year: u64, salt: u64) -> RowMajorMat
 /// dimensione della tabella (utile per testare i parametri FRI).
 pub fn generate_trace_with_rows(
     air: &RangeAir,
-    birth_year: u64,
+    birth_date: u64,
     salt: u64,
     trace_rows: usize,
 ) -> RowMajorMatrix<BabyBear> {
     assert!(trace_rows.is_power_of_two(), "trace_rows deve essere una potenza di 2");
     type F = BabyBear;
-    let i = *CURRENT_YEAR;
+    let i = *CURRENT_DATE;
     assert!(
-        *CURRENT_YEAR >= birth_year,
-        "anno di nascita {birth_year} nel futuro rispetto all'anno corrente = {i}"
+        *CURRENT_DATE >= birth_date,
+        "data di nascita {birth_date} nel futuro rispetto alla data corrente = {i}"
     );
-    let age = *CURRENT_YEAR - birth_year;
+    let age = (*CURRENT_DATE - birth_date) / DATE_SCALE;
+    let r = (*CURRENT_DATE - birth_date) % DATE_SCALE;
     assert!(
         age >= air.lower && age <= air.upper,
         "impossibile dimostrare {} <= età <= {}: l'affermazione è falsa (età = {age})",
@@ -267,7 +319,7 @@ pub fn generate_trace_with_rows(
     );
 
     let mut state = [F::ZERO; P2_WIDTH];
-    state[0] = F::from_u64(birth_year);
+    state[0] = F::from_u64(birth_date);
     state[1] = F::from_u64(salt);
     let poseidon_trace = generate_trace_rows::<
         F,
@@ -282,7 +334,8 @@ pub fn generate_trace_with_rows(
 
     let d_low = age - air.lower;
     let d_high = air.upper - age;
-    let mut extra = Vec::with_capacity(1 + 2 + 2 * air.num_bits);
+    let r_comp = DATE_SCALE - 1 - r;
+    let mut extra = Vec::with_capacity(1 + 2 + 2 * air.num_bits + 2 + 2 * R_BITS);
     extra.push(F::from_u64(age));
     extra.push(F::from_u64(d_low));
     extra.push(F::from_u64(d_high));
@@ -291,6 +344,14 @@ pub fn generate_trace_with_rows(
     }
     for i in 0..air.num_bits {
         extra.push(F::from_u64((d_high >> i) & 1));
+    }
+    extra.push(F::from_u64(r));
+    extra.push(F::from_u64(r_comp));
+    for i in 0..R_BITS {
+        extra.push(F::from_u64((r >> i) & 1));
+    }
+    for i in 0..R_BITS {
+        extra.push(F::from_u64((r_comp >> i) & 1));
     }
 
     let row_width = poseidon_width + extra.len();
